@@ -74,6 +74,23 @@ function generateDonationCode() {
   return `d_${crypto.randomBytes(4).toString("hex")}`;
 }
 
+function generateCustomToken(length = 48) {
+  const chars = "abcdefghijklmnopqrstuvwxyz123456789";
+  const maxValid = 256 - (256 % chars.length);
+  let token = "";
+
+  while (token.length < length) {
+    const bytes = crypto.randomBytes(length * 2);
+    for (let i = 0; i < bytes.length && token.length < length; i += 1) {
+      if (bytes[i] < maxValid) {
+        token += chars[bytes[i] % chars.length];
+      }
+    }
+  }
+
+  return token;
+}
+
 function getJakartaDateKey(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Jakarta",
@@ -350,7 +367,6 @@ async function syncChannelRatingCaption(code, donation, counts) {
   const channelMsgId = donation?.channel_message_id;
   if (!channelMsgId) return;
 
-  // Jeda 3 detik per kode donasi agar aman dari flood editMessageCaption saat banyak vote masuk
   const throttleKey = `channel_edit_lock:${code}`;
   const acquired = await redis.set(throttleKey, "1", { nx: true, ex: 3 });
   if (!acquired) return;
@@ -584,6 +600,32 @@ bot.start(async (ctx) => {
   );
 });
 
+bot.command("ctoken", async (ctx) => {
+  if (ctx.chat?.type !== "private") return;
+
+  const userId = ctx.from.id;
+  const [rawBan] = await Promise.all([
+    redis.get(`ban_status:${userId}`),
+    ensureBotUserCached(ctx.from),
+  ]);
+
+  if (await resolveBanStatus(userId, rawBan)) {
+    return ctx.reply("Akun kamu dibatasi untuk menggunakan bot ini.");
+  }
+
+  const token = generateCustomToken(48);
+
+  await ctx.reply(
+    [
+      "<b>Token Acak Berhasil Dibuat</b>",
+      "Panjang: <b>48 karakter</b> (<code>a-z</code>, <code>1-9</code>)",
+      "",
+      `<code>${escapeHtml(token)}</code>`,
+    ].join("\n"),
+    { parse_mode: "HTML" }
+  );
+});
+
 bot.action("start_donate", async (ctx) => {
   const userId = ctx.from.id;
   const [rawBan, rawQuota] = await redis.mget(`ban_status:${userId}`, getQuotaKey(userId));
@@ -629,7 +671,6 @@ bot.command("cancel", async (ctx) => {
   await ctx.reply("Proses donasi dibatalkan.");
 });
 
-// Rating satu kali tekan per akun: hasil tampil & diperbarui di postingan Channel Private
 bot.action(/^rate:(d_[a-f0-9]{8}):([1-5])$/, async (ctx) => {
   const code = ctx.match[1];
   const score = Number(ctx.match[2]);
@@ -662,7 +703,6 @@ bot.action(/^rate:(d_[a-f0-9]{8}):([1-5])$/, async (ctx) => {
     });
   }
 
-  // Cek ke Supabase apakah user sudah pernah memberi rating (hanya insert jika belum ada)
   const { data: existingVote } = await supabase
     .from("donation_ratings")
     .select("score")
@@ -891,7 +931,7 @@ export default async function handler(req, res) {
       ok: true,
       runtime: "vercel-serverless",
       storage: "supabase+upstash-redis",
-      features: ["single-tap-rating", "channel-rating-caption"],
+      features: ["single-tap-rating", "channel-rating-caption", "ctoken"],
     });
   }
 
